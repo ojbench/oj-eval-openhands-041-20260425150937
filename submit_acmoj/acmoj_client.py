@@ -105,13 +105,10 @@ def main():
     
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # Submit C++ source file
-    submit_parser = subparsers.add_parser("submit", help="Submit a C++ source file")
+    # Submit via Git URL
+    submit_parser = subparsers.add_parser("submit", help="Submit via Git repository URL")
     submit_parser.add_argument("--problem-id", type=int, required=True, help="Problem ID")
-    submit_parser.add_argument("--language", type=str, required=True,
-                               help="Programming language (e.g., cpp, c, python)")
-    submit_parser.add_argument("--code-file", type=str, required=True,
-                               help="Path to the source code file")
+    submit_parser.add_argument("--git-url", type=str, help="Git repository URL (optional, will use current repo if not provided)")
 
     # Sub-command for checking submission status
     status_parser = subparsers.add_parser("status", help="Check submission status")
@@ -130,17 +127,29 @@ def main():
     client = ACMOJClient(args.token)
 
     if args.command == "submit":
-        try:
-            with open(args.code_file, 'r', encoding='utf-8') as f:
-                code_text = f.read()
-        except FileNotFoundError:
-            print(f"Error: Code file not found at {args.code_file}")
-            exit(1)
-        except Exception as e:
-            print(f"Error: Failed to read code file: {e}")
-            exit(1)
-
-        result = client.submit_code(args.problem_id, args.language, code_text)
+        # Get git URL
+        if hasattr(args, 'git_url') and args.git_url:
+            git_url = args.git_url
+        else:
+            # Try to get git URL from current repository
+            import subprocess
+            try:
+                result = subprocess.run(['git', 'remote', 'get-url', 'origin'], 
+                                      capture_output=True, text=True, check=True)
+                git_url = result.stdout.strip()
+                # Remove credentials from URL if present
+                if '@' in git_url:
+                    parts = git_url.split('@')
+                    if len(parts) == 2:
+                        protocol_user = parts[0].split('://')
+                        if len(protocol_user) == 2:
+                            git_url = f"{protocol_user[0]}://{parts[1]}"
+                print(f"Using git URL from current repository: {git_url}")
+            except subprocess.CalledProcessError:
+                print("Error: Could not get git URL from current repository. Please provide --git-url")
+                exit(1)
+        
+        result = client.submit_git(args.problem_id, git_url)
 
     elif args.command == "status":
         result = client.get_submission_detail(args.submission_id)
