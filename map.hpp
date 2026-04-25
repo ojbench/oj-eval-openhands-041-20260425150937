@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <cstddef>
+#include <stdexcept>
 #include "utility.hpp"
 
 namespace sjtu {
@@ -140,7 +141,7 @@ private:
         if (u->parent == nullptr) root = v;
         else if (u == u->parent->left) u->parent->left = v;
         else u->parent->right = v;
-        if (v != nil_node) v->parent = u->parent;
+        v->parent = u->parent;  // Always update parent, even for nil_node
     }
     
     void erase_fixup(Node* x) {
@@ -443,7 +444,7 @@ public:
             y_original_color = y->color;
             x = y->right;
             if (y->parent == z) {
-                if (x != nil_node) x->parent = y;
+                x->parent = y;  // Always set parent, even for nil_node
             } else {
                 transplant(y, y->right);
                 y->right = z->right;
@@ -458,7 +459,7 @@ public:
         delete z;
         node_count--;
         
-        if (y_original_color == BLACK && x != nullptr)
+        if (y_original_color == BLACK)
             erase_fixup(x);
     }
     

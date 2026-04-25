@@ -31,23 +31,29 @@ from datetime import datetime
 class ACMOJClient:
     def __init__(self, access_token: str):
         self.api_base = "https://acm.sjtu.edu.cn/OnlineJudge/api/v1"
-        self.headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/x-www-form-urlencoded",
+        self.access_token = access_token
+        self.submission_log_file = '/workspace/submission_ids.log'
+        
+    def _get_headers(self, content_type="application/x-www-form-urlencoded"):
+        return {
+            "Authorization": f"Bearer {self.access_token}",
+            "Content-Type": content_type,
             "User-Agent": "ACMOJ-Python-Client/2.2"
         }
 
-        self.submission_log_file = '/workspace/submission_ids.log'
-        
-
     def _make_request(self, method: str, endpoint: str, data: Dict[str, Any] = None, 
-                     params: Dict[str, Any] = None) -> Optional[Dict]:
+                     params: Dict[str, Any] = None, use_json: bool = False) -> Optional[Dict]:
         url = f"{self.api_base}{endpoint}"
+        response = None
         try:
+            headers = self._get_headers("application/json" if use_json else "application/x-www-form-urlencoded")
             if method.upper() == "GET":
-                response = requests.get(url, headers=self.headers, params=params, timeout=10, proxies={"https": None, "http": None})
+                response = requests.get(url, headers=headers, params=params, timeout=10, proxies={"https": None, "http": None})
             elif method.upper() == "POST":
-                response = requests.post(url, headers=self.headers, data=data, timeout=10, proxies={"https": None, "http": None})
+                if use_json:
+                    response = requests.post(url, headers=headers, json=data, timeout=10, proxies={"https": None, "http": None})
+                else:
+                    response = requests.post(url, headers=headers, data=data, timeout=10, proxies={"https": None, "http": None})
             else:
                 print(f"Unsupported HTTP method: {method}")
                 return None
@@ -64,7 +70,8 @@ class ACMOJClient:
 
         except requests.exceptions.RequestException as e:
             print(f"API Request failed: {e}")
-            if 'response' in locals() and response:
+            if response is not None:
+                print(f"Response status code: {response.status_code}")
                 print(f"Response text: {response.text}")
             return None
 
@@ -85,10 +92,19 @@ class ACMOJClient:
 
     def submit_git(self, problem_id: int, git_url: str) -> Optional[Dict]:
         data = {"language": "git", "code": git_url}
-        result = self._make_request("POST", f"/problem/{problem_id}/submit", data=data)
+        print(f"Submitting with data: {data}")
+        # Try form-encoded
+        result = self._make_request("POST", f"/problem/{problem_id}/submit", data=data, use_json=False)
         if result and 'id' in result:
             self._save_submission_id(result['id'])
 
+        return result
+    
+    def submit_code(self, problem_id: int, language: str, code: str) -> Optional[Dict]:
+        data = {"language": language, "code": code}
+        result = self._make_request("POST", f"/problem/{problem_id}/submit", data=data, use_json=False)
+        if result and 'id' in result:
+            self._save_submission_id(result['id'])
         return result
 
     def get_submission_detail(self, submission_id: int) -> Optional[Dict]:
@@ -105,10 +121,12 @@ def main():
     
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # Submit via Git URL
-    submit_parser = subparsers.add_parser("submit", help="Submit via Git repository URL")
+    # Submit via Git URL or code file
+    submit_parser = subparsers.add_parser("submit", help="Submit via Git repository URL or code file")
     submit_parser.add_argument("--problem-id", type=int, required=True, help="Problem ID")
     submit_parser.add_argument("--git-url", type=str, help="Git repository URL (optional, will use current repo if not provided)")
+    submit_parser.add_argument("--code-file", type=str, help="Path to the source code file (for direct code submission)")
+    submit_parser.add_argument("--language", type=str, default="cpp", help="Programming language (default: cpp)")
 
     # Sub-command for checking submission status
     status_parser = subparsers.add_parser("status", help="Check submission status")
@@ -127,29 +145,44 @@ def main():
     client = ACMOJClient(args.token)
 
     if args.command == "submit":
-        # Get git URL
-        if hasattr(args, 'git_url') and args.git_url:
-            git_url = args.git_url
-        else:
-            # Try to get git URL from current repository
-            import subprocess
+        # Check if we should submit code file or git URL
+        if hasattr(args, 'code_file') and args.code_file:
+            # Submit code file
             try:
-                result = subprocess.run(['git', 'remote', 'get-url', 'origin'], 
-                                      capture_output=True, text=True, check=True)
-                git_url = result.stdout.strip()
-                # Remove credentials from URL if present
-                if '@' in git_url:
-                    parts = git_url.split('@')
-                    if len(parts) == 2:
-                        protocol_user = parts[0].split('://')
-                        if len(protocol_user) == 2:
-                            git_url = f"{protocol_user[0]}://{parts[1]}"
-                print(f"Using git URL from current repository: {git_url}")
-            except subprocess.CalledProcessError:
-                print("Error: Could not get git URL from current repository. Please provide --git-url")
+                with open(args.code_file, 'r', encoding='utf-8') as f:
+                    code_text = f.read()
+            except FileNotFoundError:
+                print(f"Error: Code file not found at {args.code_file}")
                 exit(1)
-        
-        result = client.submit_git(args.problem_id, git_url)
+            except Exception as e:
+                print(f"Error: Failed to read code file: {e}")
+                exit(1)
+            
+            result = client.submit_code(args.problem_id, args.language, code_text)
+        else:
+            # Get git URL
+            if hasattr(args, 'git_url') and args.git_url:
+                git_url = args.git_url
+            else:
+                # Try to get git URL from current repository
+                import subprocess
+                try:
+                    result = subprocess.run(['git', 'remote', 'get-url', 'origin'], 
+                                          capture_output=True, text=True, check=True)
+                    git_url = result.stdout.strip()
+                    # Remove credentials from URL if present
+                    if '@' in git_url:
+                        parts = git_url.split('@')
+                        if len(parts) == 2:
+                            protocol_user = parts[0].split('://')
+                            if len(protocol_user) == 2:
+                                git_url = f"{protocol_user[0]}://{parts[1]}"
+                    print(f"Using git URL from current repository: {git_url}")
+                except subprocess.CalledProcessError:
+                    print("Error: Could not get git URL from current repository. Please provide --git-url")
+                    exit(1)
+            
+            result = client.submit_git(args.problem_id, git_url)
 
     elif args.command == "status":
         result = client.get_submission_detail(args.submission_id)
